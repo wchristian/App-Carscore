@@ -1,9 +1,9 @@
 # Lets perl read a file to its end although modules it needs are missing or refuse to load, by giving the file empty
-# stand-ins for them. token-logs.ps1 loads it with -M for files that perl doesn't compile without it.
+# stand-ins for them. token-logs.pl loads it with -M for files that perl doesn't compile without it.
 #
 # A stand-in has the subs that the file imports by name, because perl reads what follows a word differently when it is
 # a sub. Names in capitals become constants, which take no arguments, so that a "/" behind them divides. A call of a
-# sub that isn't imported by name, such as croak "...", makes perl ask whether it should be predeclared; token-logs.ps1
+# sub that isn't imported by name, such as croak "...", makes perl ask whether it should be predeclared; token-logs.pl
 # then runs perl again with that name in STAND_IN_SUBS.
 package StandIns;
 
@@ -37,6 +37,7 @@ sub run () {
     *strict::import = *strict::unimport = sub { };
 
     *CORE::GLOBAL::require = \&require_or_stand_in;
+    forgive_missing_objects($_) for "XSLoader::load", "DynaLoader::bootstrap";
 
     # Keep the file's BEGIN blocks from ending it, as in tests that skip themselves.
     *CORE::GLOBAL::exit =
@@ -46,6 +47,20 @@ sub run () {
 }
 
 sub is_program ( $package, $file, @ ) { $file eq $PROGRAM }
+
+# Lets the file load its own compiled code although nobody compiled it.
+sub forgive_missing_objects ($loader) {
+    require XSLoader;
+    require DynaLoader;
+    no strict "refs";
+    no warnings "redefine";
+    my $load = \&{$loader};
+    *{$loader} = sub {
+        return eval { $load->( @_ ? @_ : scalar caller ); 1 } if is_program(caller);
+        goto &$load;
+    };
+    return;
+}
 
 # Gives stand-ins only to the file itself and to the pragmas that load its base classes. Other modules often try whether
 # a module exists, and have to get the true answer.

@@ -1,6 +1,6 @@
 # Writes a mask for each Perl file from what perl's own lexer read in it: the same lines, with each character replaced by
-# a letter for its kind. The token logs come from token-logs.ps1; the comment that token-log.patch adds describes them.
-# Usage: perl-masks.pl <folder of token logs> <output folder> < list of files, one per line
+# a letter for its kind. The token logs come from token-logs.pl; the comment that token-log.patch adds describes them.
+# Usage: perl-masks.pl <corpus folder> <folder of token logs> <output folder> <list of files, one per line>
 # Prints a line per file: "ok" or the reason why it gets no mask, a tab and the file. It makes no mask it can't
 # confirm: perl has to have read the whole file without an error that can make it misread the text, and each range in
 # the log has to start and end with characters that fit its kind.
@@ -13,11 +13,13 @@
 #   q string without quotes: a word before "=>" or alone in a subscript, or an attribute's arguments
 #   w all other code, also in the replacement of an s///e
 # Variables and code inside strings and regexes count as part of these.
-use strictures 2;
-use experimental qw( signatures postderef );
+use v5.42;
+use warnings FATAL => "all";
+use feature "try";
 use Digest::MD5 'md5_hex';
-use Feature::Compat::Try;
-use Path::Tiny 'path';
+use FindBin '$RealBin';
+use lib "$RealBin/../lib";
+use Carscore qw( read_file read_lines write_file );
 
 my %QUOTE_LETTER = (
     q  => "s",
@@ -38,17 +40,18 @@ my $MISREAD =
 
 run(@ARGV);
 
-sub run ( $logs, $out ) {
-    chomp( my @files = <STDIN> );
-    for my $file (@files) {
-        my $target = path( $out, md5_hex($file) );
+sub run ( $corpus, $logs, $out, $list ) {
+    for my $file ( read_lines($list) ) {
+        my $target = "$out/" . md5_hex($file);
         try {
-            $target->spew_raw( "$file\n", mask_of( $file, path( $logs, md5_hex($file) ) ) );
+            write_file( $target, "$file\n", mask_of( "$corpus/$file", "$logs/" . md5_hex($file) ) );
             print "ok\t$file\n";
         }
         catch ($problem) {
-            chomp $problem;
-            $target->remove;
+            unlink $target;
+
+            # Keep the reason on one line, although it can quote code with line breaks and tabs.
+            $problem = join " ", split " ", $problem;
             print "$problem\t$file\n";
         }
     }
@@ -57,12 +60,12 @@ sub run ( $logs, $out ) {
 
 sub mask_of ( $file, $log ) {
     die "file is gone\n" if not -e $file;
-    my $source = path($file)->slurp_raw =~ s/\r\n/\n/gr;
+    my $source = read_file($file) =~ s/\r\n/\n/gr;
     die "not ASCII\n" if $source =~ /[^\x00-\x7f]/;
     die "over 400 KB\n" if length $source > 400_000;
 
-    my $status     = path("$log.status")->slurp_raw;
-    my @events     = path("$log.log")->exists ? split /\n/, path("$log.log")->slurp_raw : ();
+    my $status     = read_file("$log.status");
+    my @events     = -e "$log.log" ? split /\n/, read_file("$log.log") : ();
     my $read_all   = grep $_ eq "Z", @events;
     my ($obstacle) = map /^X (.*)/, @events;
     die "perl doesn't compile it\n"
@@ -154,7 +157,7 @@ sub paint_pod ( $text, $last_line ) {
 
 sub line_start ( $text, $line ) { $text->{line_starts}[ $line - 1 ] // length $text->{source} }
 
-# Paints spaces inside of a token as well, because compare-with-masks.js counts a mistake once per stretch of a letter,
+# Paints spaces inside of a token as well, because compare-with-masks.pl counts a mistake once per stretch of a letter,
 # and a comment coloured as a string would otherwise be as many mistakes as it has words.
 sub paint ( $text, $start, $end, $letter ) {
     die "log leaves the file\n" if $start > $end or $end > length $text->{source};

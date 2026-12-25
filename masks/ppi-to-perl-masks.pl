@@ -1,29 +1,27 @@
-# Turns masks made from PPI (ppi-masks.pl in d:/cpan/perl-syntax-caravan-work/tools) into ones with the letters of
-# perl-masks.pl, for the files that perl can't read. Corrects what PPI is known to read differently from perl, so that
-# no highlighter gets a mistake where only PPI is wrong.
-# Usage: ppi-to-perl-masks.pl <folder of PPI's masks> <output folder> < list of files, one per line
-# Prints "PPI" and the file for each mask, and "PPI has no mask" and the file where one is missing.
-# To check it, run it on files that perl can read, and compare the result with perl's masks, with compare-masks.js in
-# the same tools folder.
-use strictures 2;
-use experimental qw( signatures postderef );
+# Turns masks made from PPI (ppi-masks.pl) into ones with the letters of perl-masks.pl, for the files that perl can't
+# read. Corrects what PPI is known to read differently from perl, so that no highlighter gets a mistake where only PPI
+# is wrong.
+# Usage: ppi-to-perl-masks.pl <corpus folder> <folder of PPI's masks> <output folder> <list of files, one per line>
+# Makes no mask for a file where PPI's is missing.
+# To check it, run it on files that perl can read, and compare the result with perl's masks, with compare-masks.pl.
+use v5.42;
+use warnings FATAL => "all";
 use Digest::MD5 'md5_hex';
-use Path::Tiny 'path';
+use FindBin '$RealBin';
+use lib "$RealBin/../lib";
+use Carscore qw( read_file read_lines write_file );
 
 run(@ARGV);
 
-sub run ( $ppi_masks, $out ) {
-    chomp( my @files = <STDIN> );
-    for my $file (@files) {
-        my $ppi_mask = path( $ppi_masks, md5_hex($file) );
-        if ( not $ppi_mask->exists ) {
-            print "PPI has no mask\t$file\n";
+sub run ( $corpus, $ppi_masks, $out, $list ) {
+    for my $file ( read_lines($list) ) {
+        my $ppi_mask = "$ppi_masks/" . md5_hex($file);
+        if ( not -e $ppi_mask ) {
             next;
         }
-        my $source = path($file)->slurp_raw =~ s/\r\n/\n/gr;
-        my $mask   = $ppi_mask->slurp_raw   =~ s/^.*\n//r;
-        path( $out, md5_hex($file) )->spew_raw( "$file\n", corrected( $source, $mask ) );
-        print "PPI\t$file\n";
+        my $source = read_file("$corpus/$file") =~ s/\r\n/\n/gr;
+        my $mask   = read_file($ppi_mask)       =~ s/^.*\n//r;
+        write_file( "$out/" . md5_hex($file), "$file\n", corrected( $source, $mask ) );
     }
     return;
 }
@@ -51,10 +49,19 @@ sub corrected ( $source, $mask ) {
     # The brackets of ${^NAME}, which aren't part of the variable for perl.
     $repaint->( "v", $_, "w" ) for qr/([\$\@%]\{)\^\w/, qr/[\$\@%]\{\^\w+(\})/;
 
+    # The indentation of a comment, which PPI takes for a part of it.
+    $repaint->( "c", qr/^([ \t]+)#/m, " " );
+
     mark_operators_in_numbers( $source, \$mask );
     mark_regex_comments( $source, \$mask );
     $mask =~ tr/koxa?/wwwsw/;
     $repaint->( "w", qr/(?<![\w:'])([\w:']+)\s*=>/, "q" );
+
+    # A word alone in a subscript.
+    $repaint->( "w", qr/(?:[\$\@%](?:[\w:]+|!)|[\]}]|->)\s*\{\s*-?(\w+)(?=\s*\})/, "q" );
+
+    # The filehandle of the last stat, which PPI takes for a variable.
+    $repaint->( "v", qr/(?<![\w\$\@%&*#])(_)\b/, "w" );
 
     # Everything behind __END__ or __DATA__, POD included.
     while ( $source =~ /^(__(?:END|DATA)__)$/mg ) {
@@ -81,10 +88,24 @@ sub mark_operators_in_numbers ( $source, $mask ) {
 sub mark_regex_comments ( $source, $mask ) {
     while ( $mask->$* =~ /(r[r\n]*|S[S\n]*)/g ) {
         my ( $start, $regex ) = ( $-[1], substr $source, $-[1], $+[1] - $-[1] );
-        next if $regex !~ /[^\w\s][a-z]*x[a-z]*\s*\z/;
+        my $end = end_of_substitution( $source, $mask, $start, $regex ) // $regex;
+        next if $end !~ /[^\w\s][a-z]*x[a-z]*\s*\z/;
         substr( $mask->$*, $start + $-[1], $+[1] - $-[1] ) =~ s/[^\n]/C/g
           while $regex =~ /(?<=\s)(#.*)/g;
         pos( $mask->$* ) = $start + length $regex;
+    }
+    return;
+}
+
+# Returns the closing bracket and the modifiers of a substitution such as s{...}{...}ex, which follow its code, or
+# nothing for other regexes.
+sub end_of_substitution ( $source, $mask, $start, $regex ) {
+    return if $regex !~ /\As.*([(\[{<])\s*\z/s;
+    my $closing = $1 =~ tr/([{</)]}>/r;
+    my $rest    = substr $mask->$*, $start + length $regex;
+    while ( $rest =~ /(S+)/g ) {
+        my $end = substr $source, $start + length($regex) + $-[1], length $1;
+        return $end if $end =~ /\A\Q$closing\E[a-z]*e[a-z]*\s*\z/;
     }
     return;
 }
