@@ -1,0 +1,157 @@
+#!/usr/bin/env perl
+# Starts carscore on whatever perl there is, such as the one that Git for Windows brings: gets a perl that logs how it
+# reads code, and lets that perl run App::Carscore, which does everything else.
+# This script has to work on old perls and on ones with few modules, so it does without signatures, strictures and
+# Path::Tiny.
+use 5.022;
+use strict;
+use warnings;
+use Config;
+use Cwd 'abs_path';
+use File::Path 'make_path';
+use FindBin '$RealBin';
+use Getopt::Long 'GetOptionsFromArray';
+use lib "$RealBin/../lib";
+use App::Carscore::Paths qw( module_command system_path );
+use App::Carscore::PerlBuild qw( fail folder_of patched_perl );
+
+=head1 NAME
+
+carscore - computes the table of disagreements with perl for perl-lsp-rs, tree-sitter-perl, Better Perl Syntax and
+Caravan
+
+=head1 SYNOPSIS
+
+  perl bin/carscore [--data=<folder>] [--grammar=<file> | --caravan=<version>]
+                    [--extension=<version>] [--server=<version>]
+                    [--jeff=<version>] [--tree-sitter=<version>]
+                    [--rounds=<number>]
+
+  perl bin/carscore mistakes [--data=<folder>] [--show=<regex>]
+                    [--samples=<count>] [--server-tokens]
+                    [--cut-functions] <grammar>
+
+  perl bin/carscore summary [--data=<folder>] [--table] [--repeats]
+                    <name>...
+
+  perl bin/carscore timing [--data=<folder>] [--rounds=<number>]
+                    [--jobs=<number>] [--every=<number>]
+                    <js|wasm|tree-sitter> <grammar>...
+
+  perl bin/carscore ppi-masks [--data=<folder>] <folder>
+                    <list of files>
+
+  perl bin/carscore compare-masks [--data=<folder>] [--show=<regex>]
+                    [--samples=<count>]
+                    <folder of perl's masks> <folder of PPI's masks>
+
+=head1 DESCRIPTION
+
+Measures, on the files in F<share/corpus/corpus-list.txt>, how often each highlighter colours something differently from what
+perl reads there, and how long it takes, and prints the result as a tab-separated table. Each mistake counts once,
+however many lines with the same text have it in the same place. perl-lsp-rs has three columns: its grammar alone, with
+its semantic tokens, and with those tokens cut as a fix for EffortlessMetrics/perl-lsp#10191 would cut them.
+
+Needs only git, curl, an internet connection and a C compiler with its make, and runs on Linux, macOS and Windows.
+
+B<This runs code from CPAN>, because perl has to compile each file of the corpus, which runs its C<BEGIN> blocks and
+loads the modules it uses.
+
+The other commands look closer at the last run. They work in its F<results> folder, so the grammars are names such as
+F<grammars/caravan.json>:
+
+=over
+
+=item mistakes
+
+Counts each kind of mistake of a grammar, and shows samples with C<--show>. L<App::Carscore::Mistakes> explains it.
+
+=item summary
+
+Adds up the mistakes of highlighters, such as C<caravan>. L<App::Carscore::Summary> explains it.
+
+=item timing
+
+Times grammars. L<App::Carscore::Timing> explains it.
+
+=item ppi-masks, compare-masks
+
+Make masks with PPI, and compare them with those from perl. L<App::Carscore::Masks::FromPPI> and
+L<App::Carscore::Masks::Compare> explain them.
+
+=back
+
+=head1 OPTIONS
+
+=over
+
+=item --data=<folder>
+
+Where everything goes that carscore downloads, builds and measures, by default F<carscore-data> in the current folder.
+Later runs with the same folder reuse what doesn't change, such as perl and the corpus. The results of the last run are
+in its F<results> folder.
+
+=item --grammar=<file>
+
+A build of Caravan's grammar to measure instead of a release, such as F<syntaxes/perl.tmLanguage.json> in a checkout of
+Perl Syntax Caravan. The output then names the checkout's commit.
+
+=item --rounds=<number>
+
+How often to time each grammar, by default 3. The table shows the fastest round.
+
+=item --caravan=<version>, --extension=<version>, --server=<version>, --jeff=<version>, --tree-sitter=<version>
+
+The versions of Perl Syntax Caravan, the perl-lsp-rs extension, its server, Better Perl Syntax and tree-sitter-perl, such as 0.17.0. By
+default, each is the latest one.
+
+=back
+
+=cut
+
+# Includes the perls of Git for Windows and Cygwin, which build and start the same Windows programs.
+my $ON_WINDOWS = $^O =~ /^(?:MSWin32|cygwin|msys)$/;
+
+run(@ARGV);
+
+sub run {
+    my (@arguments) = @_;
+    $| = 1;
+
+    # Settings of another perl would lead the new one to modules that weren't made for it.
+    delete @ENV{qw( PERL5LIB PERL5OPT PERL_MM_OPT PERL_MB_OPT PERL_LOCAL_LIB_ROOT )};
+    keep_unix_tools_out_of_path() if $ON_WINDOWS;
+    for my $program (qw( git curl )) { fail("$program is missing") if not folder_of($program) }
+
+    my $data = data_folder(@arguments);
+    fail(   "perl can't be built in a folder with a space in its name,"
+          . " so choose another one with --data=<folder>: $data" )
+      if $data =~ / /;
+
+    my $perl = patched_perl($data);
+
+    # Wait for the program instead of replacing this one with it, because on Windows, exec returns
+    # to the prompt early.
+    my ( undef, @command ) = module_command( "App::Carscore", @arguments, "--data=$data" );
+    system $perl, @command;
+    exit( $? >> 8 || 1 ) if $?;
+    return;
+}
+
+# make would run its commands with sh instead of cmd if it found one in PATH, and the "link" of Git's Unix tools would
+# hide the linker of Microsoft's compiler.
+sub keep_unix_tools_out_of_path {
+    my $separator = $Config{path_sep};
+    $ENV{PATH} = join $separator, grep { !-e "$_/sh.exe" } split /\Q$separator\E/, $ENV{PATH};
+    return;
+}
+
+# Leaves checking the other options to App::Carscore.
+sub data_folder {
+    my (@arguments) = @_;
+    my $data = "carscore-data";
+    Getopt::Long::Configure("pass_through");
+    GetOptionsFromArray( \@arguments, "data=s" => \$data );
+    make_path($data);
+    return system_path( abs_path($data) );
+}

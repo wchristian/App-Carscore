@@ -1,0 +1,59 @@
+# Runs the tests and the whole benchmark on Linux, macOS and Windows, because
+# carscore is meant to work with only git, curl, a C compiler and any perl on
+# all of them. Its table is in the summary of each run. The times there mean
+# little, because the computers are shared.
+
+name: carscore
+
+on:
+  push:
+    paths-ignore: ["*.md", "dist.ini"]
+  pull_request:
+  workflow_dispatch:
+
+# Give the job no right to change the repository, because it runs code from
+# CPAN and a downloaded server.
+permissions:
+  contents: read
+
+jobs:
+  carscore:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - run: perl bin/carscore --rounds=1 | tee carscore.log
+
+      - name: Run the tests with the perl that carscore built
+        run: |
+          perl=$(ls -d "$PWD"/carscore-data/perl-*/bin)
+          PATH="$perl:$PATH" perl -MApp::Prove -e 'my $app = App::Prove->new; $app->process_args(@ARGV); exit !$app->run' -- -l t
+
+      - name: Put the table into the summary
+        run: |
+          {
+            echo '```'
+            sed -n '/^Masks:/p; /^Caravan /,$p' carscore.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: carscore-${{ matrix.os }}
+          path: |
+            carscore.log
+            carscore-data/perl-build.log
+            carscore-data/results/masks.txt
+            carscore-data/results/out-*.txt
+            carscore-data/results/masks
