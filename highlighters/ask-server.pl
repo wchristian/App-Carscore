@@ -6,13 +6,13 @@
 # Writes the name it's asking about to <file with the names of masks>.asking. semantic-tokens.pl kills this script when
 # that file stays the same for too long, and starts it again.
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use FindBin '$RealBin';
 use IPC::Open2;
 use JSON::PP;
 use Time::HiRes qw( clock_gettime CLOCK_MONOTONIC );
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( read_file read_lines write_file );
 
 my @TOKEN_TYPES =
   qw( namespace type class enum interface struct typeParameter parameter variable property enumMember
@@ -28,15 +28,15 @@ sub run ( $program, $corpus, $part ) {
     local $SIG{PIPE} = "IGNORE";
 
     # Skip the file that the server never answered for, when this runs once more for the same part.
-    note_failure( $part, read_file("$part.asking") ) if -e "$part.asking";
+    note_failure( $part, path("$part.asking")->slurp_raw ) if -e "$part.asking";
 
     my $server;
-    for my $name ( grep !-e "semtok/$_", read_lines($part) ) {
-        write_file( "$part.asking", $name );
-        my ($file) = read_lines("masks/$name");
+    for my $name ( grep !-e "semtok/$_", path($part)->lines( { chomp => 1 } ) ) {
+        path("$part.asking")->spew_raw($name);
+        my ($file) = path("masks/$name")->lines( { chomp => 1 } );
         $server //= start_server($program);
         my $answer = tokens_of( $server, "$corpus/$file" );
-        if ($answer) { write_file( "semtok/$name", $answer ) }
+        if ($answer) { path("semtok/$name")->spew_raw($answer) }
         else {
             note_failure( $part, $name );
             undef $server;
@@ -48,9 +48,8 @@ sub run ( $program, $corpus, $part ) {
 }
 
 sub note_failure ( $part, $name ) {
-    write_file( "semtok/$name", "no answer\n" );
-    open my $failed, ">>:raw", "$part.failed" or die "$part.failed: $!\n";
-    say $failed $name;
+    path("semtok/$name")->spew_raw("no answer\n");
+    path("$part.failed")->append_raw("$name\n");
     return;
 }
 
@@ -94,8 +93,9 @@ sub stop_server ($server) {
 sub tokens_of ( $server, $path ) {
     my $uri = ( $path =~ m{^/} ? "file://" : "file:///" ) . $path =~
       s{([^\w/.~-])}{sprintf "%%%02X", ord $1}ger;
-    my %document = ( uri => $uri, languageId => "perl", version => 1, text => read_file($path) );
-    my $started  = clock_gettime(CLOCK_MONOTONIC);
+    my %document =
+      ( uri => $uri, languageId => "perl", version => 1, text => path($path)->slurp_raw );
+    my $started = clock_gettime(CLOCK_MONOTONIC);
     send_message(
         $server,
         method => "textDocument/didOpen",

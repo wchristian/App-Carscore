@@ -5,23 +5,23 @@
 # Makes no mask for a file where PPI's is missing.
 # To check it, run it on files that perl can read, and compare the result with perl's masks, with compare-masks.pl.
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use Digest::MD5 'md5_hex';
 use FindBin '$RealBin';
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( read_file read_lines write_file );
 
 run(@ARGV);
 
 sub run ( $corpus, $ppi_masks, $out, $list ) {
-    for my $file ( read_lines($list) ) {
+    for my $file ( path($list)->lines( { chomp => 1 } ) ) {
         my $ppi_mask = "$ppi_masks/" . md5_hex($file);
         if ( not -e $ppi_mask ) {
             next;
         }
-        my $source = read_file("$corpus/$file") =~ s/\r\n/\n/gr;
-        my $mask   = read_file($ppi_mask)       =~ s/^.*\n//r;
-        write_file( "$out/" . md5_hex($file), "$file\n", corrected( $source, $mask ) );
+        my $source = path("$corpus/$file")->slurp_raw =~ s/\r\n/\n/gr;
+        my $mask   = path($ppi_mask)->slurp_raw       =~ s/^.*\n//r;
+        path( $out, md5_hex($file) )->spew_raw( "$file\n", corrected( $source, $mask ) );
     }
     return;
 }

@@ -6,11 +6,32 @@ The folder is also a skill for Claude Code, but nothing in it needs Claude.
 
 ## Running It
 
-You need Git, curl, an internet connection and a C compiler with its `make`, on an x64 or ARM64 computer. It also takes some perl to start the script, which most systems have or get with Git, and any version since 5.22 will do.
+You need an x64 or ARM64 computer with an internet connection and:
 
-- **Linux:** gcc or clang, such as from Debian's `build-essential`, and the package `curl` if it's missing. On Fedora, install the package `perl`, too, because the basic one lacks some of perl's own modules. It takes glibc 2.28 or newer, because Node.js needs it, so Alpine doesn't work, for example.
-- **macOS:** Apple's command line tools (`xcode-select --install`). It comes with curl.
-- **Windows:** [Git for Windows](https://gitforwindows.org/), and either gcc with its `make` in `PATH`, such as from [Strawberry Perl](https://strawberryperl.com/), or Visual Studio's C++ tools, started from an "x64 Native Tools Command Prompt". Windows comes with curl.
+- Git
+- curl
+- a C compiler with its `make`
+- any perl since 5.22, which only has to start the script
+
+On Linux:
+
+- the packages `git` and `curl`
+- gcc or clang with `make`, such as from Debian's `build-essential`
+- on Fedora, also the package `perl`, because the basic one lacks some of perl's own modules
+- a distribution with glibc 2.28 or newer, because Node.js needs it (Alpine doesn't work, for example)
+
+On macOS:
+
+- Apple's command line tools (`xcode-select --install`), which bring Git and the compiler
+- curl and perl come with the system
+
+On Windows:
+
+- [Git for Windows](https://gitforwindows.org/), which brings a perl
+- one of these compilers:
+  - gcc with its `make` in `PATH`, such as from [Strawberry Perl](https://strawberryperl.com/)
+  - Visual Studio's C++ tools, started from an "x64 Native Tools Command Prompt"
+- curl comes with the system
 
 Then run this in a clone of the repository:
 
@@ -34,7 +55,7 @@ The numbers of mistakes depend on the versions of the highlighters, so you shoul
 
 ## What It Does
 
-`carscore.pl` builds perl 5.42.3 with a patch that makes its lexer write down what it reads (`masks/token-log.patch`). This perl also runs the other scripts, so your own perl only has to start the first one. `compute-table.pl` then does these steps, with the scripts in the folder that each one names, and `lib` holds what they share:
+`carscore.pl` builds perl 5.42.3 with a patch that makes its lexer write down what it reads (`masks/token-log.patch`). This perl also runs the other scripts, so your own perl only has to start the first one. `install-modules.pl` installs the two CPAN modules into it that the scripts use, Path::Tiny and strictures. `compute-table.pl` then does these steps, with the scripts in the folder that each one names, and `lib` holds what they share:
 
 1. `corpus`: It downloads the corpus. `releases.txt` pins CPAN releases by version and checksum, and `corpus-list.txt` names the files used from them. The files in `risky-code` were written for the corpus.
 2. `highlighters`: It downloads the highlighters, and Node.js to run them. `highlight.js` is the only part that isn't Perl, because VS Code's tokenizers are made for JavaScript. Once the comparison is done, `time-engines.pl` times them.

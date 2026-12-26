@@ -1,7 +1,8 @@
 # Starts carscore on whatever perl there is, such as the one that Git for Windows brings: builds a perl that logs how it
 # reads code (masks/token-log.patch), which takes a few minutes and happens once, and lets that perl run
 # compute-table.pl, which does everything else.
-# This script has to work on old perls and on ones with few modules, so it does without signatures and strictures.
+# This script has to work on old perls and on ones with few modules, so it does without signatures, strictures and
+# Path::Tiny.
 use 5.022;
 use strict;
 use warnings;
@@ -87,6 +88,8 @@ sub run {
     my $patch = "$skill/masks/token-log.patch";
     my $perl  = "$data/perl-" . substr `git hash-object "$patch"`, 0, 8;
     build_perl( $data, $patch, $perl ) if not is_built($perl);
+    system "$perl/bin/perl", "$skill/install-modules.pl"
+      and fail("the modules for carscore's scripts can't be installed");
 
     # Wait for the program instead of replacing this one with it, because on Windows, exec returns
     # to the prompt early.

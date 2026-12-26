@@ -1,98 +1,183 @@
-// Highlights files with the tokenizers that VS Code ships or with tree-sitter, which only run in JavaScript. Highlighting.pm and time-engines.pl
-// start it, and do everything else.
-// Usage, with the packages of package.json in NODE_PATH: node highlight.js <tokens|time> <engine> <grammar.json or .wasm> <list of files>
-// The engine is "js" for the JavaScript vscode-textmate with vscode-oniguruma, "wasm" for the Rust build of vscode-textmate compiled to
-// WebAssembly, which VS Code uses with "editor.textMateWebAssembly", or "tree-sitter".
-// "time" prints the CPU time that highlighting took, in seconds, without reading the files and loading the grammar. It makes the call that VS Code
-// makes, tokenizeLine2.
-// "tokens", which works with "js" and "tree-sitter", prints for each file:
-//   js: "scopes <count>" and the lists of scopes that are new, one per line, which are numbered from 0 through all files; then "lines <count>" and
-//       for each line of the file the start and the number of the scopes of each token
-//   tree-sitter: "captures <count>" and per line a capture: its name, the depth of its layer, 1 if its node holds code that has a layer of its own
-//       and 0 otherwise, and the row and column of its start and end
+// Highlights Perl files with the tokenizers that VS Code ships, or with tree-sitter. This is the only part of carscore
+// in JavaScript, because VS Code's tokenizers only run there. Highlighting.pm and time-engines.pl start it.
+//
+// Usage: node highlight.js <tokens|time> <engine> <grammar.json or .wasm> <file with a list of files>
+// The packages of package.json have to be in NODE_PATH.
+//
+// The engines:
+//   js            the JavaScript vscode-textmate with vscode-oniguruma, VS Code's default
+//   wasm          the Rust build of vscode-textmate, compiled to WebAssembly, which VS Code uses with
+//                 "editor.textMateWebAssembly"
+//   tree-sitter   tree-sitter, compiled to WebAssembly
+//
+// "time" prints the CPU time that highlighting all files took, in seconds. Reading the files and loading the grammar
+// aren't included.
+//
+// "tokens" works with js and tree-sitter, and prints blocks of lines for each file. Each block starts with its name and
+// its number of lines:
+//   js            "scopes", the lists of scopes that no earlier file had, which are numbered from 0 through all files;
+//                 then "lines", with the tokens of each line of the file, as the start and the number of the scopes of
+//                 one after the other
+//   tree-sitter   "captures", with a capture on each line: its name, the depth of its layer, 1 if its node holds code
+//                 that has a layer of its own and 0 otherwise, and the row and column of its start and of its end
 const fs = require("fs");
 
 const [task, engine, grammarFile, listFile] = process.argv.slice(2);
-const print = lines => fs.writeFileSync(1, lines.map(line => `${line}\n`).join(""), "latin1");
 
 async function main() {
-    const files = fs.readFileSync(listFile, "utf8").split("\n").filter(file => file);
-    const texts = files.map(file => fs.readFileSync(file, "latin1").split(/\r?\n/));
-    const highlight = await (engine === "tree-sitter" ? loadTreeSitter() : loadTextMate());
-    const begin = process.cpuUsage();
-    for (const lines of texts) highlight(lines);
-    const { user, system } = process.cpuUsage(begin);
-    if (task === "time") print([(user + system) / 1e6]);
+    const paths = fs.readFileSync(listFile, "utf8").split("\n").filter(path => path !== "");
+    const files = paths.map(path => fs.readFileSync(path, "latin1").split(/\r?\n/));
+    const highlighter = engine === "tree-sitter" ? await loadTreeSitter() : await loadTextMate();
+
+    if (task === "time") {
+        printCpuSeconds(() => files.forEach(highlighter.highlight));
+    } else {
+        files.forEach(highlighter.printTokens);
+    }
+}
+
+function printCpuSeconds(run) {
+    const before = process.cpuUsage();
+    run();
+    const { user, system } = process.cpuUsage(before);
+    console.log((user + system) / 1e6);
+}
+
+function printBlock(name, lines) {
+    const text = [`${name} ${lines.length}`, ...lines].join("\n") + "\n";
+    // Write to 1, not to process.stdout.fd, because using process.stdout makes the pipe non-blocking on Linux and macOS,
+    // and writeFileSync then fails with EAGAIN when the pipe is full.
+    fs.writeFileSync(1, text, "latin1");
 }
 
 async function loadTextMate() {
-    const [grammar, initial] = await (engine === "wasm" ? loadWithWebAssembly() : loadWithJavaScript());
-    const tokenize = task === "time" ? "tokenizeLine2" : "tokenizeLine", numbers = new Map();
-    return lines => {
-        let stack = initial;
-        const tokensOfLines = lines.map(line => {
-            const result = grammar[tokenize](line, stack);
-            stack = result.ruleStack;
-            return result.tokens;
-        });
-        if (task === "time") return;
-        const known = numbers.size;
-        const numberOf = scopes => numbers.get(scopes) ?? numbers.set(scopes, numbers.size).size - 1;
-        const printed = tokensOfLines.map(tokens => tokens.map(token => `${token.startIndex} ${numberOf(token.scopes.join(" "))}`).join(" "));
-        print([`scopes ${numbers.size - known}`, ...[...numbers.keys()].slice(known), `lines ${printed.length}`, ...printed]);
-    };
+    const { grammar, initialState } = engine === "wasm" ? await loadWithWebAssembly() : await loadWithJavaScript();
+    const scopeNumbers = new Map();
+
+    // Makes the call that VS Code makes.
+    function highlight(lines) {
+        let state = initialState;
+        for (const line of lines) {
+            state = grammar.tokenizeLine2(line, state).ruleStack;
+        }
+    }
+
+    function printTokens(lines) {
+        const newScopes = [];
+        const tokensOfLines = [];
+        let state = initialState;
+        for (const line of lines) {
+            const { tokens, ruleStack } = grammar.tokenizeLine(line, state);
+            state = ruleStack;
+            const printed = tokens.map(token => `${token.startIndex} ${scopeNumber(token.scopes.join(" "), newScopes)}`);
+            tokensOfLines.push(printed.join(" "));
+        }
+        printBlock("scopes", newScopes);
+        printBlock("lines", tokensOfLines);
+    }
+
+    function scopeNumber(scopes, newScopes) {
+        if (!scopeNumbers.has(scopes)) {
+            scopeNumbers.set(scopes, scopeNumbers.size);
+            newScopes.push(scopes);
+        }
+        return scopeNumbers.get(scopes);
+    }
+
+    return { highlight, printTokens };
 }
 
-const loadGrammar = async scope => scope === "source.perl" ? JSON.parse(fs.readFileSync(grammarFile, "utf8")) : null;
-
 async function loadWithWebAssembly() {
-    const wasm = await require("vscode-textmate/release/wasm/main.js").loadWASM(fs.readFileSync(require.resolve("vscode-textmate/release/wasm/vscode-textmate.wasm")));
-    return [await new wasm.Registry({ loadGrammar }).loadGrammar("source.perl"), wasm.INITIAL];
+    const { loadWASM } = require("vscode-textmate/release/wasm/main.js");
+    const { Registry, INITIAL } = await loadWASM(readPackageFile("vscode-textmate/release/wasm/vscode-textmate.wasm"));
+    const registry = new Registry({ loadGrammar: readGrammar });
+    return { grammar: await registry.loadGrammar("source.perl"), initialState: INITIAL };
 }
 
 async function loadWithJavaScript() {
-    const textmate = require("vscode-textmate"), oniguruma = require("vscode-oniguruma");
-    await oniguruma.loadWASM(fs.readFileSync(require.resolve("vscode-oniguruma/release/onig.wasm")).buffer);
-    const onigLib = Promise.resolve({ createOnigScanner: patterns => new oniguruma.OnigScanner(patterns), createOnigString: text => new oniguruma.OnigString(text) });
-    return [await new textmate.Registry({ onigLib, loadGrammar }).loadGrammar("source.perl"), textmate.INITIAL];
+    const { Registry, INITIAL } = require("vscode-textmate");
+    const { loadWASM, OnigScanner, OnigString } = require("vscode-oniguruma");
+    await loadWASM(readPackageFile("vscode-oniguruma/release/onig.wasm").buffer);
+    const oniguruma = {
+        createOnigScanner: patterns => new OnigScanner(patterns),
+        createOnigString: text => new OnigString(text),
+    };
+    const registry = new Registry({ onigLib: Promise.resolve(oniguruma), loadGrammar: readGrammar });
+    return { grammar: await registry.loadGrammar("source.perl"), initialState: INITIAL };
 }
 
-// Highlights a text in layers: first the text itself, then each piece of Perl code that the injections query finds inside of it, such as the
-// replacement of an s///e.
-// Reads the queries from the files next to the grammar: <name>.scm for the highlights and <name>.injections.scm for the injections.
+function readPackageFile(name) {
+    return fs.readFileSync(require.resolve(name));
+}
+
+// The grammars also ask for those of other languages, for code inside of heredocs and the like, and do without them.
+async function readGrammar(scope) {
+    return scope === "source.perl" ? JSON.parse(fs.readFileSync(grammarFile, "utf8")) : null;
+}
+
 async function loadTreeSitter() {
     const { Parser, Language, Query } = require("web-tree-sitter");
     await Parser.init();
-    const language = await Language.load(grammarFile), parser = new Parser();
+    const language = await Language.load(grammarFile);
+    const parser = new Parser();
     parser.setLanguage(language);
-    // Read Neovim's #lua-match? as #match?, which web-tree-sitter knows; the query only uses it with patterns that mean the same in both.
-    const loadQuery = extension => new Query(language, fs.readFileSync(grammarFile.replace(/\.wasm$/, extension), "utf8").replace(/#lua-match\?/g, "#match?"));
-    const highlights = loadQuery(".scm"), injections = loadQuery(".injections.scm");
+    const highlights = new Query(language, readQuery(".scm"));
+    const injections = new Query(language, readQuery(".injections.scm"));
 
-    function highlightLayer(text, printed, depth = 0, includedRanges = undefined) {
-        const tree = parser.parse(text, null, { includedRanges });
-        const injected = injections.matches(tree.rootNode).filter(match => match.setProperties?.["injection.language"] === "perl")
-            .flatMap(match => match.captures.filter(capture => capture.name === "injection.content").map(capture => capture.node));
-        const captures = highlights.captures(tree.rootNode);
-        if (task === "tokens") {
-            const holdsCode = new Set(injected.map(node => node.id));
+    function highlight(lines) {
+        forEachLayer(lines.join("\n"), () => {});
+    }
+
+    function printTokens(lines) {
+        const printed = [];
+        forEachLayer(lines.join("\n"), (captures, codeNodes, depth) => {
+            const codeIds = new Set(codeNodes.map(node => node.id));
             for (const { name, node } of captures) {
-                const { startPosition: start, endPosition: end } = node;
-                printed.push(`${name} ${depth} ${+holdsCode.has(node.id)} ${start.row} ${start.column} ${end.row} ${end.column}`);
+                const holdsCode = codeIds.has(node.id) ? 1 : 0;
+                const start = `${node.startPosition.row} ${node.startPosition.column}`;
+                const end = `${node.endPosition.row} ${node.endPosition.column}`;
+                printed.push(`${name} ${depth} ${holdsCode} ${start} ${end}`);
             }
+        });
+        printBlock("captures", printed);
+    }
+
+    // Highlights the text, and then as layers of their own the pieces of Perl code that the injections query finds in
+    // it, such as the replacement of an s///e. Calls onLayer with the captures of each layer, the nodes that hold such
+    // code, and the layer's depth.
+    //
+    // Each piece is parsed as a whole, as nvim-treesitter does by setting injection.include-children in its copy of the
+    // query. tree-sitter-perl's own query lacks that setting, so editors that use it leave out the variables in the code
+    // (https://github.com/tree-sitter-perl/tree-sitter-perl/issues/321).
+    function forEachLayer(text, onLayer, depth = 0, piece = undefined) {
+        const tree = parser.parse(text, null, { includedRanges: piece && [piece] });
+        const codeNodes = findPerlCode(tree);
+        const captures = highlights.captures(tree.rootNode);
+        onLayer(captures, codeNodes, depth);
+        for (const node of codeNodes) {
+            forEachLayer(text, onLayer, depth + 1, node);
         }
-        // Parse the whole node, as nvim-treesitter does by setting injection.include-children in its copy of the query. Without that setting,
-        // which tree-sitter-perl's own query lacks (https://github.com/tree-sitter-perl/tree-sitter-perl/issues/321),
-        // editors leave out the node's children, so that the parser sees code without its variables.
-        for (const node of injected) highlightLayer(text, printed, depth + 1, [node]);
         tree.delete();
     }
 
-    return lines => {
-        const printed = [];
-        highlightLayer(lines.join("\n"), printed);
-        if (task === "tokens") print([`captures ${printed.length}`, ...printed]);
-    };
+    function findPerlCode(tree) {
+        return injections.matches(tree.rootNode)
+            .filter(match => match.setProperties?.["injection.language"] === "perl")
+            .flatMap(match => match.captures)
+            .filter(capture => capture.name === "injection.content")
+            .map(capture => capture.node);
+    }
+
+    return { highlight, printTokens };
 }
 
-main().catch(error => { console.error(error); process.exit(1); });
+// Reads one of the queries next to the grammar: <name>.scm for the highlights, <name>.injections.scm for the
+// injections.
+// Turns Neovim's #lua-match? into #match?, which web-tree-sitter knows. The queries only use it with patterns that mean
+// the same in both.
+function readQuery(extension) {
+    const query = fs.readFileSync(grammarFile.replace(/\.wasm$/, extension), "utf8");
+    return query.replace(/#lua-match\?/g, "#match?");
+}
+
+main();

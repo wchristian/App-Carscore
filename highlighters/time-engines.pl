@@ -13,12 +13,13 @@
 #   --jobs=<number>     the number of workers, by default half the logical CPUs
 #   --every=<number>    takes only every n-th file, for quick comparisons
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use FindBin '$RealBin';
 use Getopt::Long;
 use List::Util 'sum';
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( keep_error_boxes_away logical_cpus read_file read_lines run_all write_file );
+use ParallelJobs qw( keep_error_boxes_away logical_cpus run_all );
 
 run();
 
@@ -32,9 +33,9 @@ sub run () {
     $| = 1;
     keep_error_boxes_away();
     my @masks = sort glob "masks/*";
-    my @files = map "$corpus/" . ( read_lines($_) )[0],
+    my @files = map "$corpus/$_", map path($_)->lines( { chomp => 1, count => 1 } ),
       @masks[ grep $_ % $every == 0, keys @masks ];
-    write_file( "time-part$_", files_of_part( $_, $jobs, @files ) ) for 0 .. $jobs - 1;
+    path("time-part$_")->spew_raw( files_of_part( $_, $jobs, @files ) ) for 0 .. $jobs - 1;
     my %times;
     for my $round ( 1 .. $rounds ) {
         for my $grammar (@grammars) {
@@ -72,7 +73,7 @@ sub seconds_for ( $node, $engine, $grammar, $jobs ) {
     run_all(
         \@jobs,
         sub ( $job, $status ) {
-            $job->{seconds} = read_file( $job->{output} );
+            $job->{seconds} = path( $job->{output} )->slurp_raw;
             die "highlight.js printed: $job->{seconds}\n" if $job->{seconds} !~ /^[\d.]+\s*$/;
             return;
         },

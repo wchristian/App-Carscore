@@ -4,37 +4,31 @@
 # A rerun only fetches releases that weren't unpacked yet or lack a file of the corpus.
 # Usage: fetch-corpus.pl <corpus folder> <folder for releases to compile>
 use v5.42;
-use warnings FATAL => "all";
-use File::Copy 'copy';
-use File::Glob 'bsd_glob';
-use File::Path qw( make_path remove_tree );
+use strictures 2;
 use FindBin '$RealBin';
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( read_file read_lines run_all show_progress );
+use ParallelJobs qw( run_all show_progress );
 
 run(@ARGV);
 
 sub run ( $corpus, $to_compile ) {
     $| = 1;
-    make_path( "$corpus/risky-code", "$corpus/_downloads", $to_compile );
+    path($_)->mkdir for "$corpus/risky-code", "$corpus/_downloads", $to_compile;
+    $_->copy("$corpus/risky-code") for path("$RealBin/risky-code")->children;
 
-    # Use bsd_glob, because glob splits paths at spaces.
-    for my $file ( bsd_glob("$RealBin/risky-code/*") ) {
-        copy( $file, "$corpus/risky-code/" ) or die "$file: $!\n";
-    }
-
-    my @releases = map release_in($_), read_lines("$RealBin/releases.txt");
+    my @releases = map release_in($_), path("$RealBin/releases.txt")->lines( { chomp => 1 } );
     remove_others( $_, map $_->{name}, @releases ) for $corpus, $to_compile;
 
     # A release that was fetched before lacks the files that corpus-list.txt names since then.
-    my @files      = read_lines("$RealBin/corpus-list.txt");
+    my @files      = path("$RealBin/corpus-list.txt")->lines( { chomp => 1 } );
     my %incomplete = map +( s{/.*}{}r => 1 ), grep !-e "$corpus/$_", @files;
     my @missing    = grep {
         my $folder = $_->{compile} ? $to_compile : $corpus;
         $incomplete{ $_->{name} } or !-e "$folder/$_->{name}/.unpacked"
     } @releases;
     fetch( $corpus, $to_compile, @missing );
-    remove_tree("$corpus/_downloads");
+    path("$corpus/_downloads")->remove_tree( { safe => 0 } );
 
     my @absent = grep !-e "$corpus/$_", @files;
     die scalar @absent, " files are still missing, such as $absent[0]\n" if @absent;
@@ -55,18 +49,17 @@ sub release_in ($line) {
 # Removes releases that an earlier releases.txt named, because their modules could be taken for the current ones.
 sub remove_others ( $folder, @names ) {
     my %is_wanted = map +( $_ => 1 ), @names;
-    remove_tree(
-        map s{/\.unpacked$}{}r,
-        grep !$is_wanted{ ( split m{/} )[-2] },
-        glob "$folder/*/.unpacked"
-    );
+    for my $release ( path($folder)->children ) {
+        next if $is_wanted{ $release->basename } or not -e "$release/.unpacked";
+        $release->remove_tree( { safe => 0 } );
+    }
     return;
 }
 
 sub fetch ( $corpus, $to_compile, @releases ) {
     my ( $done, $started ) = ( 0, time );
     my $on_end = sub ( $job, $status ) {
-        die "$job->{name}: $status\n", read_file( $job->{output} ) if $status ne "exit 0";
+        die "$job->{name}: $status\n", path( $job->{output} )->slurp_raw if $status ne "exit 0";
         $done++;
         show_progress( $done, scalar @releases, $started, "releases" ) if $done % 100 == 0;
         return;

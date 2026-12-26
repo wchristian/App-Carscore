@@ -1,21 +1,19 @@
 # Downloads what carscore needs, measures the highlighters and prints the table. carscore.pl starts this script with the
 # patched perl it builds, and documents the options.
 use v5.42;
-use warnings FATAL => "all";
-use Cwd qw( abs_path getcwd );
+use strictures 2;
+use Cwd 'getcwd';
 use Digest::MD5 'md5_hex';
 use Digest::SHA;
-use File::Basename qw( basename dirname );
-use File::Copy 'copy';
-use File::Path qw( make_path remove_tree );
 use FindBin '$RealBin';
 use Getopt::Long;
 use JSON::PP 'decode_json';
 use Pod::Usage 'pod2usage';
 use POSIX 'strftime';
+use Path::Tiny;
 use lib "$RealBin/lib";
-use Carscore
-  qw( curl_command is_arm64 keep_error_boxes_away logical_cpus read_file read_lines run_all unpack_archive write_file );
+use Download qw( curl_command is_arm64 unpack_archive );
+use ParallelJobs qw( keep_error_boxes_away logical_cpus run_all );
 
 # The Node.js that runs the highlighters, with the checksums from its SHASUMS256.txt.
 my $NODE_VERSION = "v24.24.0";
@@ -50,13 +48,13 @@ sub run () {
     $data    = existing_path($data);
     my $caravan = state_of($grammar);
     my $results = "$data/results";
-    remove_tree($results);
-    make_path( "$results/masks", "$results/grammars" );
-    chdir $results                            or die "$results: $!\n";
-    copy( $grammar, "grammars/caravan.json" ) or die "$grammar: $!\n";
+    path($results)->remove_tree( { safe => 0 } );
+    path( $results, $_ )->mkdir for qw( masks grammars );
+    chdir $results or die "$results: $!\n";
+    path($grammar)->copy("grammars/caravan.json");
     keep_error_boxes_away();
     my $corpus = "$data/corpus";
-    make_path($corpus);
+    path($corpus)->mkdir;
 
     step("Installing Node.js and its packages");
     my $node = install_node($data);
@@ -66,7 +64,7 @@ sub run () {
     run_program( $^X, "$RealBin/corpus/fetch-corpus.pl", $corpus, "$data/compile" );
     my @pinned = map "--$_=$versions{$_}", grep defined $versions{$_}, sort keys %versions;
     run_program( $^X, "$RealBin/highlighters/fetch-highlighters.pl", @pinned );
-    my $highlighters = decode_json( read_file("highlighters.json") );
+    my $highlighters = decode_json( path("highlighters.json")->slurp_raw );
 
     step("Asking perl what it reads in each file");
     make_masks($data);
@@ -108,7 +106,7 @@ sub run () {
 
 sub existing_path ($path) {
     die "$path doesn't exist\n" if not -e $path;
-    return abs_path($path);
+    return path($path)->realpath;
 }
 
 sub step ($text) { say strftime( "%H:%M:%S", localtime ), " $text" }
@@ -135,10 +133,10 @@ sub install_node ($data) {
         die "$url has the checksum $sha256, not $NODE_SHA256{$file}\n";
     }
 
-    remove_tree($folder);
+    path($folder)->remove_tree( { safe => 0 } );
     unpack_archive( $archive, $data );
     unlink $archive;
-    write_file( "$folder/unpacked", "" );
+    path("$folder/unpacked")->touch;
     return $node;
 }
 
@@ -155,26 +153,24 @@ sub install_packages ( $data, $node ) {
     my $folder = "$data/packages-" . key_of("highlighters/package-lock.json");
     return "$folder/node_modules" if -e "$folder/installed";
     remove_old( $data, "packages" );
-    make_path($folder);
-    copy( "$RealBin/highlighters/$_", "$folder/$_" )
-      or die "$_: $!\n"
-      for qw( package.json package-lock.json );
-    my @npm_folders = map dirname($node) . "/$_/npm", "node_modules", "../lib/node_modules";
+    path($folder)->mkdir;
+    path( $RealBin, "highlighters", $_ )->copy($folder) for qw( package.json package-lock.json );
+    my @npm_folders = map path($node)->sibling("$_/npm"), "node_modules", "../lib/node_modules";
     my ($npm)       = grep -e, map "$_/bin/npm-cli.js", @npm_folders;
     my $home        = getcwd();
     chdir $folder or die "$folder: $!\n";
-    run_program( $node, abs_path($npm), qw( ci --no-audit --no-fund --loglevel=error ) );
+    run_program( $node, path($npm)->realpath, qw( ci --no-audit --no-fund --loglevel=error ) );
     chdir $home or die "$home: $!\n";
-    write_file( "$folder/installed", "" );
+    path("$folder/installed")->touch;
     return "$folder/node_modules";
 }
 
 # Returns a short checksum of files of this skill, for the names of folders whose content depends on them, so that a
 # changed file leads to new content.
-sub key_of (@files) { substr md5_hex( map read_file("$RealBin/$_"), @files ), 0, 8 }
+sub key_of (@files) { substr md5_hex( map path("$RealBin/$_")->slurp_raw, @files ), 0, 8 }
 
 sub remove_old ( $data, $name ) {
-    remove_tree( glob "$data/$name-*" );
+    $_->remove_tree( { safe => 0 } ) for path($data)->children(qr/^\Q$name\E-/);
     return;
 }
 
@@ -186,14 +182,14 @@ sub make_masks ($data) {
     my $modules = install_modules($data);
     my $key =
       key_of( map "masks/$_", qw( token-log.patch token-logs.pl StandIns.pm CorpusLib.pm ) );
-    my $logs = "$data/logs-$key-" . basename($modules);
+    my $logs = "$data/logs-$key-" . path($modules)->basename;
     remove_old( $data, "logs" ) if not -e $logs;
 
-    my @files = read_lines("$RealBin/corpus/corpus-list.txt");
+    my @files = path("$RealBin/corpus/corpus-list.txt")->lines( { chomp => 1 } );
     my ( $read, $unread ) = perl_masks( $corpus, $modules, "$logs/alone", \@files );
     my ( $read_with_stand_ins, $unreadable ) =
       perl_masks( $corpus, $modules, "$logs/with-stand-ins", $unread, "--stand-ins" );
-    make_path("ppi-masks");
+    path("ppi-masks")->mkdir;
     run_script( $unreadable, "-I$RealBin/masks", "-MCorpusLib=$modules",
         "$RealBin/masks/ppi-masks.pl", $corpus, "ppi-masks" );
     run_script( $unreadable, "$RealBin/masks/ppi-to-perl-masks.pl", $corpus, "ppi-masks", "masks" );
@@ -203,7 +199,7 @@ sub make_masks ($data) {
     my @lines = map "ok\t$_\n", @$read;
     push @lines, map "ok with stand-ins\t$_\n", @$read_with_stand_ins;
     push @lines, map "PPI\t$_\n",               @$unreadable;
-    write_file( "masks.txt", @lines );
+    path("masks.txt")->spew_raw(@lines);
     say "Masks: ", scalar @$read, " from perl alone, ", scalar @$read_with_stand_ins,
       " from perl with stand-ins, ", scalar @$unreadable, " from PPI";
     return;
@@ -221,7 +217,7 @@ sub install_modules ($data) {
     remove_old( $data, "modules" );
     run_program( $^X, "$RealBin/corpus/compile-modules.pl", "$data/compile", $modules );
     run_program( $^X, "$RealBin/corpus/collect-modules.pl", "$data/corpus",  $modules );
-    write_file( "$modules/installed", "" );
+    path("$modules/installed")->touch;
     return $modules;
 }
 
@@ -231,26 +227,28 @@ sub perl_masks ( $corpus, $modules, $logs, $files, @options ) {
     my $jobs = logical_cpus();
     my @jobs;
     for my $number ( 0 .. $jobs - 1 ) {
-        write_file( "part$number", map "$files->[$_]\n", grep $_ % $jobs == $number, keys @$files );
+        path("part$number")
+          ->spew_raw( map "$files->[$_]\n", grep $_ % $jobs == $number, keys @$files );
         my @command =
           ( $^X, "$RealBin/masks/perl-masks.pl", $corpus, $logs, "masks", "part$number" );
         my %places = ( folder => ".", output => "part$number.result" );
         push @jobs, { command => \@command, %places, limit => 600 };
     }
     run_all( \@jobs, \&check_perl_masks );
-    my %result = map +( ( split /\t/ )[ 1, 0 ] ), map read_lines("part$_.result"), 0 .. $jobs - 1;
+    my %result = map +( ( split /\t/ )[ 1, 0 ] ),
+      map path("part$_.result")->lines( { chomp => 1 } ), 0 .. $jobs - 1;
     unlink "part$_", "part$_.result" for 0 .. $jobs - 1;
     return [ grep $result{$_} eq "ok", @$files ], [ grep $result{$_} ne "ok", @$files ];
 }
 
 sub check_perl_masks ( $job, $status ) {
     return if $status eq "exit 0";
-    die "perl-masks.pl failed: $status\n", read_file( $job->{output} );
+    die "perl-masks.pl failed: $status\n", path( $job->{output} )->slurp_raw;
 }
 
 # Runs one of the Perl scripts that take a list of files.
 sub run_script ( $files, @arguments ) {
-    write_file( "files.txt", map "$_\n", @$files );
+    path("files.txt")->spew_raw( map "$_\n", @$files );
     run_program( $^X, @arguments, "files.txt" );
     unlink "files.txt";
     return;
@@ -258,7 +256,7 @@ sub run_script ( $files, @arguments ) {
 
 sub compare ( $node, $corpus, $name, $grammar, @options ) {
     my @command = ( $^X, "$RealBin/comparison/compare-with-masks.pl", @options, $node, $corpus );
-    write_file( "out-$name.txt", output_of( @command, "grammars/$grammar" ) );
+    path("out-$name.txt")->spew_raw( output_of( @command, "grammars/$grammar" ) );
     return;
 }
 
@@ -274,13 +272,13 @@ sub time_grammars ( $rounds, $node, $corpus, $engine, @grammars ) {
       ( $^X, "$RealBin/highlighters/time-engines.pl", "--rounds=$rounds", $node, $corpus );
     my @lines = output_of( @command, $engine, @grammars );
     print grep /^median/, @lines;
-    write_file( "time-$engine.txt", @lines );
+    path("time-$engine.txt")->spew_raw(@lines);
     return;
 }
 
 # Names the commit of a grammar in a git checkout, or the file elsewhere.
 sub state_of ($grammar) {
-    my $folder = abs_path("$RealBin/../../..");
+    my $folder = path("$RealBin/../../..")->realpath;
     return $grammar if $grammar ne "$folder/syntaxes/perl.tmLanguage.json";
     my @git = ( "git", "-C", $folder );
     chomp( my $commit = join "", output_of( @git, qw( log -1 --format=%h ) ) );

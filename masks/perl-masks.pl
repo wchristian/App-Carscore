@@ -1,5 +1,5 @@
-# Writes a mask for each Perl file from what perl's own lexer read in it: the same lines, with each character replaced by
-# a letter for its kind. The token logs come from token-logs.pl; the comment that token-log.patch adds describes them.
+# Writes a mask for each Perl file from what perl's own lexer read in it: the same lines, with each character replaced
+# by a letter for its kind. The token logs come from token-logs.pl; the comment that token-log.patch adds describes them.
 # Usage: perl-masks.pl <corpus folder> <folder of token logs> <output folder> <list of files, one per line>
 # Prints a line per file: "ok" or the reason why it gets no mask, a tab and the file. It makes no mask it can't
 # confirm: perl has to have read the whole file without an error that can make it misread the text, and each range in
@@ -14,12 +14,12 @@
 #   w all other code, also in the replacement of an s///e
 # Variables and code inside strings and regexes count as part of these.
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use feature "try";
 use Digest::MD5 'md5_hex';
 use FindBin '$RealBin';
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( read_file read_lines write_file );
 
 my %QUOTE_LETTER = (
     q  => "s",
@@ -41,10 +41,11 @@ my $MISREAD =
 run(@ARGV);
 
 sub run ( $corpus, $logs, $out, $list ) {
-    for my $file ( read_lines($list) ) {
+    for my $file ( path($list)->lines( { chomp => 1 } ) ) {
         my $target = "$out/" . md5_hex($file);
         try {
-            write_file( $target, "$file\n", mask_of( "$corpus/$file", "$logs/" . md5_hex($file) ) );
+            path($target)
+              ->spew_raw( "$file\n", mask_of( "$corpus/$file", "$logs/" . md5_hex($file) ) );
             print "ok\t$file\n";
         }
         catch ($problem) {
@@ -60,12 +61,12 @@ sub run ( $corpus, $logs, $out, $list ) {
 
 sub mask_of ( $file, $log ) {
     die "file is gone\n" if not -e $file;
-    my $source = read_file($file) =~ s/\r\n/\n/gr;
+    my $source = path($file)->slurp_raw =~ s/\r\n/\n/gr;
     die "not ASCII\n" if $source =~ /[^\x00-\x7f]/;
     die "over 400 KB\n" if length $source > 400_000;
 
-    my $status     = read_file("$log.status");
-    my @events     = -e "$log.log" ? split /\n/, read_file("$log.log") : ();
+    my $status     = path("$log.status")->slurp_raw;
+    my @events     = -e "$log.log" ? split /\n/, path("$log.log")->slurp_raw : ();
     my $read_all   = grep $_ eq "Z", @events;
     my ($obstacle) = map /^X (.*)/, @events;
     die "perl doesn't compile it\n"

@@ -2,12 +2,12 @@
 # on), and which of these kinds are mistakes where perl reads something else. highlight.js runs the grammars.
 package Highlighting;
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use Exporter 'import';
 use FindBin '$RealBin';
 use List::Util qw( any first );
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore 'read_file';
 
 our @EXPORT_OK = qw( each_highlighted_file lines_of mistake_class );
 
@@ -22,7 +22,7 @@ sub each_highlighted_file ( $node, $grammar, $list, $on_file ) {
     my @command =
       ( $node, "$RealBin/../highlighters/highlight.js", "tokens", $engine, $grammar, $list );
     open my $pipe, "-|:raw", @command or die "$node: $!\n";
-    for my $file ( split /\n/, read_file($list) ) {
+    for my $file ( split /\n/, path($list)->slurp_raw ) {
         my $lines = lines_of($file);
         $on_file->( $file, $lines, $read_tokens->( $pipe, $lines ) );
     }
@@ -30,7 +30,7 @@ sub each_highlighted_file ( $node, $grammar, $list, $on_file ) {
     return;
 }
 
-sub lines_of ($file) { [ split /\r?\n/, read_file($file), -1 ] }
+sub lines_of ($file) { [ split /\r?\n/, path($file)->slurp_raw, -1 ] }
 
 # Reads a line such as "lines 12" and as many lines after it.
 sub read_block ( $pipe, $name ) {

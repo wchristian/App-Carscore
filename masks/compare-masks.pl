@@ -8,13 +8,15 @@
 #   --samples=<count>  how many samples to print per kind, by default 5
 #   --part=<file>      compares only the masks named in the file, and writes the result to <file>.found
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use FindBin '$RealBin';
 use Getopt::Long;
 use List::Util 'max';
 use Storable qw( nstore retrieve );
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( is_space place_of read_file read_lines run_in_parts sample_of );
+use ParallelJobs 'run_in_parts';
+use SourcePlace qw( is_space place_of sample_of );
 
 # The letters of ppi-masks.pl that mean the same as each letter of perl-masks.pl.
 my %SAME_KINDS = (
@@ -48,7 +50,8 @@ sub run () {
     my ( $corpus, $perl_masks, $ppi_masks ) = @ARGV;
     if ( defined $part ) {
         my %found;
-        compare_file( \%found, $corpus, "$perl_masks/$_", "$ppi_masks/$_" ) for read_lines($part);
+        compare_file( \%found, $corpus, "$perl_masks/$_", "$ppi_masks/$_" )
+          for path($part)->lines( { chomp => 1 } );
         nstore( \%found, "$part.found" );
         return;
     }
@@ -80,9 +83,9 @@ sub run () {
 }
 
 sub compare_file ( $found, $corpus, $perl_mask, $ppi_mask ) {
-    my ( $file, @perl ) = split /\n/, read_file($perl_mask), -1;
-    my ( undef, @ppi )  = split /\n/, read_file($ppi_mask),  -1;
-    my @lines = split /\r?\n/, read_file("$corpus/$file"), -1;
+    my ( $file, @perl ) = split /\n/, path($perl_mask)->slurp_raw, -1;
+    my ( undef, @ppi )  = split /\n/, path($ppi_mask)->slurp_raw,  -1;
+    my @lines = split /\r?\n/, path("$corpus/$file")->slurp_raw, -1;
     for my $n ( keys @lines ) {
         my ( $perl, $ppi ) = ( $perl[$n] // last, $ppi[$n] // last );
         next if $perl eq $ppi;

@@ -7,26 +7,26 @@
 # With --stand-ins, StandIns.pm gives the files empty stand-ins for the modules they lack. When perl then asks whether
 # subs should be predeclared, it runs again with these subs, up to 5 times.
 use v5.42;
-use warnings FATAL => "all";
-use Cwd 'abs_path';
+use strictures 2;
 use Digest::MD5 'md5_hex';
-use File::Path 'make_path';
 use FindBin '$RealBin';
 use Getopt::Long;
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( keep_error_boxes_away read_file read_lines run_all show_progress write_file );
+use ParallelJobs qw( keep_error_boxes_away run_all show_progress );
 
 run();
 
 sub run () {
     GetOptions( "stand-ins" => \my $stand_ins ) or exit 1;
     my ( $corpus, $modules, $out, $list ) = @ARGV;
-    make_path("$out/_cwd");
-    $_ = abs_path($_) for $corpus, $modules, $out;
+    path("$out/_cwd")->mkdir;
+    $_ = path($_)->realpath for $corpus, $modules, $out;
 
     # Read the files in risky-code every time, because they get edited, unlike releases on CPAN.
-    my @files = grep { m{^risky-code/} or !-e "$out/" . md5_hex($_) . ".status" } read_lines($list);
-    my @jobs  = map job_for( $_, $corpus, $modules, $out, $stand_ins ), @files;
+    my @files = grep { m{^risky-code/} or !-e "$out/" . md5_hex($_) . ".status" }
+      path($list)->lines( { chomp => 1 } );
+    my @jobs = map job_for( $_, $corpus, $modules, $out, $stand_ins ), @files;
 
     # Remove old logs, such as those of an interrupted run, because the patched perl never
     # overwrites one.
@@ -38,14 +38,14 @@ sub run () {
     run_all(
         \@jobs,
         sub ( $job, $status ) {
-            my $printed = read_file( $job->{output} );
+            my $printed = path( $job->{output} )->slurp_raw;
             my @subs    = $stand_ins ? subs_to_predeclare( $job, $printed ) : ();
             if ( @subs and $job->{runs}++ < 5 ) {
                 $job->{environment}{STAND_IN_SUBS} .= " @subs";
                 unlink "$job->{log}.log";
                 return $job;
             }
-            write_file( "$job->{log}.status", "$status\n", $printed );
+            path("$job->{log}.status")->spew_raw( "$status\n", $printed );
             unlink $job->{output};
             $done++;
             show_progress( $done, scalar @jobs, $started, "files" ) if $done % 1000 == 0;

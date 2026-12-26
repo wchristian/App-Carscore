@@ -3,22 +3,22 @@
 # slowly. Gives up on a file when the server hasn't answered after a minute. A rerun skips finished files.
 # Usage: semantic-tokens.pl <perllsp program> <corpus folder>    in the results folder, which has the masks in "masks"
 use v5.42;
-use warnings FATAL => "all";
-use File::Path 'make_path';
+use strictures 2;
 use FindBin '$RealBin';
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( keep_error_boxes_away logical_cpus read_lines run_in_parts );
+use ParallelJobs qw( keep_error_boxes_away logical_cpus run_in_parts );
 
 my ( $server, $corpus ) = @ARGV;
 my $started = time;
-make_path("semtok");
+path("semtok")->mkdir;
 keep_error_boxes_away();
 my @names   = map s{^masks/}{}r, sort glob "masks/*";
 my @command = ( $^X, "$RealBin/ask-server.pl", $server, $corpus );
 my $failed  = 0;
 my $on_end  = sub ($part) {
     return if not -e "$part.failed";
-    $failed += () = read_lines("$part.failed");
+    $failed += () = path("$part.failed")->lines( { chomp => 1 } );
     unlink "$part.failed";
 };
 my %limits = ( sign_of_life => "asking", limit => 60, restarts => 20 );

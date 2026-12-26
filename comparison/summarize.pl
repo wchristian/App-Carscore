@@ -8,12 +8,12 @@
 # time-engines.pl in time-js.txt, time-wasm.txt and time-tree-sitter.txt, plus the server's answer time for semantic
 # tokens.
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use FindBin '$RealBin';
 use Getopt::Long;
 use List::Util qw( first max sum );
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore 'read_lines';
 
 my @CLASSES = (
     [ codeAsText => "Code coloured as string/regex/comment" ],
@@ -63,7 +63,7 @@ sub run () {
 
 sub counts_of ( $name, $repeats ) {
     my %counts = ( name => $name, total => 0, by_class => {}, by_letter => {}, by_kind => {} );
-    for my $line ( read_lines("out-$name.txt") ) {
+    for my $line ( path("out-$name.txt")->lines( { chomp => 1 } ) ) {
         $counts{semantic_seconds} = $1 / 1000 if $line =~ /^#semantic-ms\s+(\d+)/;
         my ( $kind, $letter, $distinct, $all, $class ) =
           $line =~ /^((\S) -> \S+)\s+(\d+)  in \d+ files(?:, (\d+) with repeats, (\w+))?/
@@ -126,7 +126,8 @@ sub seconds ($seconds) { sprintf $seconds < 10 ? "%.1f s" : "%.0f s", $seconds }
 sub time_of ( $engine, $highlighter ) {
     my $grammar = $highlighter->{name} =~ s/\+.*//r;
     $engine = "tree-sitter" if $grammar eq "tree-sitter-perl";
-    my $line = first { /^median.*\Q$grammar\E\./ } read_lines("time-$engine.txt");
+    my $line =
+      first { /^median.*\Q$grammar\E\./ } path("time-$engine.txt")->lines( { chomp => 1 } );
     die "time-$engine.txt has no time for $grammar\n" if not $line;
 
     # Take the fastest round, because other load on the machine only ever adds time.

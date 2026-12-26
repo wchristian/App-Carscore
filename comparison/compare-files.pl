@@ -4,12 +4,13 @@
 # Reads the names of the masks from the file <part>, and writes what it found to <part>.found: for each kind of
 # difference its count, the number of files it is in, samples, and for a mistake its class and places.
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use FindBin '$RealBin';
 use Getopt::Long;
 use Storable 'nstore';
-use lib $RealBin, "$RealBin/../lib";
-use Carscore qw( is_space place_of read_file read_lines sample_of write_file );
+use Path::Tiny;
+use lib "$RealBin/../lib";
+use SourcePlace qw( is_space place_of sample_of );
 use Highlighting qw( each_highlighted_file mistake_class );
 
 # The kind for each type of the server's tokens.
@@ -55,14 +56,14 @@ sub run () {
     my ( $node, $corpus, $grammar, $part ) = @ARGV;
     note("#semantic-ms");
     my %mask_of;
-    for my $name ( read_lines($part) ) {
-        my ( $file, @letters ) = split /\n/, read_file("masks/$name"), -1;
+    for my $name ( path($part)->lines( { chomp => 1 } ) ) {
+        my ( $file, @letters ) = split /\n/, path("masks/$name")->slurp_raw, -1;
         if ( -e "$corpus/$file" ) {
             $mask_of{"$corpus/$file"} = { name => $name, letters => \@letters };
         }
         else { note("#skipped")->{count}++ }
     }
-    write_file( "$part.files", map "$_\n", sort keys %mask_of );
+    path("$part.files")->spew_raw( map "$_\n", sort keys %mask_of );
     each_highlighted_file( $node, $grammar, "$part.files",
         sub ( $file, $lines, $tokens ) { compare( $file, $lines, $tokens, $mask_of{$file} ) } );
     unlink "$part.files";
@@ -138,7 +139,7 @@ sub new_difference ( $letter, $kind ) {
 # Returns for each line that has tokens from the server the characters of %PAINT where they are, and an "x" where one of
 # them starts or the grammar's own tokens show again. A later token covers an earlier one.
 sub painted_server_tokens ( $name, $lines ) {
-    my ( $header, @tokens ) = read_lines("semtok/$name");
+    my ( $header, @tokens ) = path("semtok/$name")->lines( { chomp => 1 } );
     return {} if $header eq "no answer";
     my ($ms) = $header =~ /^([\d.]+) ms$/ or die "semtok/$name starts with $header\n";
     note("#semantic-ms")->{count} += $ms;

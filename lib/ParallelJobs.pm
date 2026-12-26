@@ -1,101 +1,18 @@
-# Small subs that several of carscore's scripts need. The scripts only use modules that come with perl, because they run
-# on a perl that carscore has just built.
-package Carscore;
+# Runs programs in parallel, on Windows as well, where perl has no real fork.
+package ParallelJobs;
 use v5.42;
-use warnings FATAL => "all";
-use Config;
+use strictures 2;
 use Cwd 'getcwd';
-use Digest::MD5 'md5';
 use Exporter 'import';
-use File::Path 'make_path';
 use File::Spec;
-use POSIX qw( WNOHANG strftime uname );
+use Path::Tiny;
+use POSIX qw( WNOHANG strftime );
 use Time::HiRes 'sleep';
 
-our @EXPORT_OK =
-  qw( curl_command is_arm64 is_space keep_error_boxes_away logical_cpus place_of read_file read_lines run_all run_in_parts sample_of show_progress unpack_archive
-  write_file );
+our @EXPORT_OK = qw( keep_error_boxes_away logical_cpus run_all run_in_parts show_progress );
 
-sub read_file ($path) {
-    open my $handle, "<:raw", $path or die "$path: $!\n";
-    local $/;
-    return <$handle> // "";
-}
-
-sub read_lines ($path) { split /\r?\n/, read_file($path) }
-
-sub write_file ( $path, @content ) {
-    open my $handle, ">:raw", $path or die "$path: $!\n";
-    print $handle @content;
-    close $handle or die "$path: $!\n";
-    return;
-}
-
-# The white space of Latin-1, without the control character \x85, which is part of many characters in UTF-8.
-my $SPACE = "\\t-\\r \\xA0";
-
-sub is_space ($character) { $character =~ /[$SPACE]/ }
-
-# Identifies a character by the text of its line and its position there, both without the indentation.
-sub place_of ( $line, $place ) {
-    my ( $indentation, $text ) = $line =~ /^([$SPACE]*)(.*?)[$SPACE]*$/s;
-    return substr md5( $place - length($indentation) . " $text" ), 0, 6;
-}
-
-sub sample_of ( $file, $n, $line, $place ) {
-    my $before = substr $line, $place < 50 ? 0 : $place - 50, $place < 50 ? $place : 50;
-    my $after  = substr $line, $place + 1, 39;
-    my $sample =
-      "$before\x{E2}\x{9F}\x{A6}" . substr( $line, $place, 1 ) . "\x{E2}\x{9F}\x{A7}$after";
-    return $sample =~ s/^[$SPACE]+|[$SPACE]+$//gr . "    " . $file =~ s{.*/}{}r . ":" . ( $n + 1 );
-}
-
-# Returns the command that downloads a file. curl does it, because perl comes without a module for HTTPS. It tries again
-# after errors that may pass, with longer and longer waits, and when nothing has arrived for a minute.
-sub curl_command ( $address, $file ) {
-    my @options =
-      qw( --silent --show-error --fail --location --compressed --retry 6 --connect-timeout 20
-      --speed-limit 1 --speed-time 60 );
-    return "curl", @options, "--output", $file, $address;
-}
-
-# Asks the system for its processor, because the name that perl has for its platform lacks it on macOS.
-sub is_arm64 () {
-    my $processor = $^O eq "MSWin32" ? $Config{archname} : ( uname() )[4];
-    return $processor =~ /arm64|aarch64/i;
-}
-
-# Unpacks a .tar.gz or, on Windows, also a .zip file into a folder.
-sub unpack_archive ( $archive, $folder ) {
-
-    # Name Windows' own tar by its path, because Git's tar can't unpack zip files.
-    my @tar = $^O eq "MSWin32" ? "$ENV{SystemRoot}/System32/tar.exe" : "tar";
-    push @tar, "-xf", $archive, "-C", $folder;
-    make_path($folder);
-    system { $tar[0] } @tar;
-    die "failed: @tar\n" if $?;
-    return;
-}
-
-sub show_progress ( $done, $all, $started, $things ) {
-    my $left = ( time - $started ) / $done * ( $all - $done );
-    my $end  = strftime "%H:%M", localtime time + $left;
-    my $text = "%d of %d %s, about %d min left, done around %s";
-    say sprintf $text, $done, $all, $things, $left / 60 + 0.99, $end;
-    return;
-}
-
-# On Windows, keeps a DLL that fails to load, or a crash, from opening a dialog box, in this process and all that it
-# starts.
-sub keep_error_boxes_away () {
-    return if $^O ne "MSWin32";
-    require Win32API::File;
-    Win32API::File::SetErrorMode(0x8003);
-    return;
-}
-
-# Runs programs in parallel, by default one per logical CPU, and calls $on_end with the job and its status ("exit 0", "exit 2
-# signal 9", "timeout") after each. The jobs that $on_end returns run next, so it can run a job again.
+# Runs programs in parallel, by default one per logical CPU, and calls $on_end with the job and its status ("exit 0",
+# "exit 2 signal 9", "timeout") after each. The jobs that $on_end returns run next, so it can run a job again.
 # A job is a hash with the "command", the "folder" to run it in, the file for its "output", its "limit" in seconds, and
 # optionally "environment" variables and a "sign_of_life", a file that it writes again and again. The limit then counts
 # from the last time that it did.
@@ -134,7 +51,7 @@ sub run_in_parts ( $name, $list, $command, $on_end, %options ) {
     my @jobs;
     for my $number ( 0 .. $parallel - 1 ) {
         my $part = "$name-part$number";
-        write_file( $part, map "$list->[$_]\n", grep $_ % $parallel == $number, keys @$list );
+        path($part)->spew_raw( map "$list->[$_]\n", grep $_ % $parallel == $number, keys @$list );
         push @jobs,
           {
             part    => $part,
@@ -149,7 +66,7 @@ sub run_in_parts ( $name, $list, $command, $on_end, %options ) {
         \@jobs,
         sub ( $job, $status ) {
             return $job if $status eq "timeout" and $job->{again}++ < $restarts;
-            die "@$command: $status\n", read_file( $job->{output} ) if $status ne "exit 0";
+            die "@$command: $status\n", path( $job->{output} )->slurp_raw if $status ne "exit 0";
             $on_end->( $job->{part} );
             unlink $job->{part}, $job->{output};
             return;
@@ -217,6 +134,23 @@ sub status_at_end ( $pid, $job ) {
     kill -9, $pid;
     waitpid $pid, 0;
     return "timeout";
+}
+
+sub show_progress ( $done, $all, $started, $things ) {
+    my $left = ( time - $started ) / $done * ( $all - $done );
+    my $end  = strftime "%H:%M", localtime time + $left;
+    my $text = "%d of %d %s, about %d min left, done around %s";
+    say sprintf $text, $done, $all, $things, $left / 60 + 0.99, $end;
+    return;
+}
+
+# On Windows, keeps a DLL that fails to load, or a crash, from opening a dialog box, in this process and all that it
+# starts.
+sub keep_error_boxes_away () {
+    return if $^O ne "MSWin32";
+    require Win32API::File;
+    Win32API::File::SetErrorMode(0x8003);
+    return;
 }
 
 1;

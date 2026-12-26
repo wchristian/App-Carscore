@@ -1,10 +1,12 @@
-# Writes a mask for each Perl file: the same lines, with each character replaced by a letter for the kind of token PPI sees there.
+# Writes a mask for each Perl file: the same lines, with each character replaced by a letter for the kind of token PPI
+# sees there.
 # Needs PPI, which compute-table.pl takes from the corpus's own modules.
 # Usage: ppi-masks.pl <corpus folder> <output folder> <list of files, one per line>
-use strict;
-use warnings;
-use PPI::Tokenizer;
+use v5.42;
+use strictures 2;
 use Digest::MD5 'md5_hex';
+use Path::Tiny;
+use PPI::Tokenizer;
 
 my ( $corpus, $out, $list ) = @ARGV;
 my @kinds = (
@@ -34,14 +36,10 @@ my @kinds = (
     [ "PPI::Token::Data"                  => "d" ],
 );
 
-open my $list_handle, "<", $list or die "$list: $!\n";
-chomp( my @files = <$list_handle> );
-for my $file (@files) {
-    my $target = "$out/" . md5_hex($file);
-    next if -e $target;
-    open my $in, "<:raw", "$corpus/$file" or next;
-    my $source = do { local $/; <$in> };
-    $source =~ s/\r\n/\n/g;
+for my $file ( path($list)->lines( { chomp => 1 } ) ) {
+    my $target = path( $out, md5_hex($file) );
+    next if $target->exists;
+    my $source = path( $corpus, $file )->slurp_raw =~ s/\r\n/\n/gr;
     next if $source =~ /[^\x00-\x7f]/ or length $source > 400_000;
     my ( $text, $mask ) = eval {
         local $SIG{ALRM} = sub { die "timeout" };
@@ -51,10 +49,7 @@ for my $file (@files) {
         @r;
     };
     next if !defined $text or $text ne $source;
-    open my $handle, ">:raw", "$target.tmp" or die $!;
-    print $handle "$file\n$mask";
-    close $handle;
-    rename "$target.tmp", $target;
+    $target->spew_raw("$file\n$mask");
 }
 
 sub mask_of {

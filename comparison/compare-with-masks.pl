@@ -13,13 +13,13 @@
 # repeats follows it, and then the mistake's class.
 # The "#semantic-ms" line gives the server's answer time for the tokens, summed over all files.
 use v5.42;
-use warnings FATAL => "all";
+use strictures 2;
 use FindBin '$RealBin';
 use Getopt::Long;
 use List::Util 'max';
 use Storable 'retrieve';
 use lib "$RealBin/../lib";
-use Carscore qw( keep_error_boxes_away run_in_parts );
+use ParallelJobs qw( keep_error_boxes_away run_in_parts );
 
 run();
 

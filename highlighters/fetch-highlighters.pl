@@ -8,18 +8,17 @@
 # The versions are those of perl-lsp-rs, its server, Better Perl Syntax and tree-sitter-perl, such as 0.17.0, and
 # "latest" by default.
 use v5.42;
-use warnings FATAL => "all";
-use Cwd 'abs_path';
+use strictures 2;
 use Digest::SHA 'sha256_hex';
-use File::Copy 'copy';
 use File::Find 'find';
-use File::Path qw( make_path remove_tree );
 use FindBin '$RealBin';
 use Getopt::Long;
 use IO::Uncompress::Unzip qw( unzip $UnzipError );
 use JSON::PP qw( decode_json encode_json );
+use Path::Tiny;
 use lib "$RealBin/../lib";
-use Carscore qw( curl_command is_arm64 read_file read_lines run_all unpack_archive write_file );
+use Download qw( curl_command is_arm64 unpack_archive );
+use ParallelJobs 'run_all';
 
 my $MARKETPLACE = "https://marketplace.visualstudio.com/_apis/public/gallery/publishers";
 my $SERVER      = "EffortlessMetrics/perl-lsp";
@@ -30,7 +29,7 @@ run();
 sub run () {
     my %versions = map +( $_ => "latest" ), qw( extension server jeff tree-sitter );
     GetOptions( map +( "$_=s" => \$versions{$_} ), keys %versions ) or exit 1;
-    make_path( "grammars", "downloads" );
+    path($_)->mkdir for qw( grammars downloads );
     resolve_latest( \%versions, server => $SERVER, "tree-sitter" => $TREE_SITTER );
 
     my $server_archive = server_archive( $versions{server} );
@@ -54,8 +53,8 @@ sub run () {
         treeSitter => $versions{"tree-sitter"},
     );
     take_tree_sitter();
-    write_file( "highlighters.json", encode_json( \%found ) );
-    remove_tree("downloads");
+    path("highlighters.json")->spew_raw( encode_json( \%found ) );
+    path("downloads")->remove_tree;
     return;
 }
 
@@ -93,7 +92,7 @@ sub download (%address_of) {
     run_all(
         \@jobs,
         sub ( $job, $status ) {
-            my ($printed) = read_file( $job->{output} ) =~ /(.*)/;
+            my ($printed) = path( $job->{output} )->slurp_raw =~ /(.*)/;
             die "$address_of{ $job->{file} }: $printed\n" if $status ne "exit 0";
             $found{ $job->{file} } = $printed;
             return;
@@ -104,8 +103,8 @@ sub download (%address_of) {
 
 # Unpacks a grammar from an extension's package, and returns the extension's version.
 sub take_grammar ( $package, $name ) {
-    write_file( "grammars/$name.json",
-        file_in( $package, "extension/syntaxes/perl.tmLanguage.json" ) );
+    path("grammars/$name.json")
+      ->spew_raw( file_in( $package, "extension/syntaxes/perl.tmLanguage.json" ) );
     return decode_json( file_in( $package, "extension/package.json" ) )->{version};
 }
 
@@ -129,15 +128,16 @@ sub server_archive ($version) {
 
 # Unpacks the server, and returns the path of its program.
 sub take_server ($archive) {
-    my ($expected) = map /^(\w+) .*\Q$archive\E$/, read_lines("downloads/SHA256SUMS");
-    my $actual     = sha256_hex( read_file("downloads/$archive") );
+    my ($expected) = map /^(\w+) .*\Q$archive\E$/,
+      path("downloads/SHA256SUMS")->lines( { chomp => 1 } );
+    my $actual = sha256_hex( path("downloads/$archive")->slurp_raw );
     die "$archive has the checksum $actual, not ", $expected // "one in SHA256SUMS", "\n"
       if $actual ne ( $expected // "" );
     unpack_archive( "downloads/$archive", "server" );
     my $program;
     find( { no_chdir => 1, wanted => sub { $program = $_ if m{/perllsp(?:\.exe)?$} and -f } },
         "server" );
-    return abs_path( $program // die "$archive has no perllsp\n" );
+    return path( $program // die "$archive has no perllsp\n" )->realpath->stringify;
 }
 
 sub take_tree_sitter () {
@@ -147,8 +147,6 @@ sub take_tree_sitter () {
         "tree-sitter-perl/queries/highlights.scm" => "tree-sitter-perl.scm",
         "tree-sitter-perl/queries/injections.scm" => "tree-sitter-perl.injections.scm",
     );
-    for my $file ( sort keys %files ) {
-        copy( $file, "grammars/$files{$file}" ) or die "$file: $!\n";
-    }
+    path($_)->copy("grammars/$files{$_}") for sort keys %files;
     return;
 }
