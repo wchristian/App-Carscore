@@ -34,7 +34,7 @@ sub run () {
     # Turn "use strict" off for everything that is loaded from here on, because it only
     # refuses names whose modules are missing, and doesn't change how perl reads the text.
     no warnings qw( redefine once );
-    *strict::import = *strict::unimport = sub { };
+    *strict::import = sub { };
 
     *CORE::GLOBAL::require = \&require_or_stand_in;
     forgive_missing_objects($_) for "XSLoader::load", "DynaLoader::bootstrap";
